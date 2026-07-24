@@ -1,0 +1,10 @@
+moviepy
+basic-pitch
+librosa
+pretty-midi
+numpy
+pydub
+docx
+openpyxl
+xlsxwriter
+onnxruntime
