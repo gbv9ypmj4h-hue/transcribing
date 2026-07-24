@@ -7,9 +7,11 @@ import subprocess
 import tempfile
 import urllib.parse
 import shutil
+import gc
 
 PORT = int(os.environ.get('PORT', 5000))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+LOG_FILE = os.path.join(BASE_DIR, 'expo_app_remote_logs.txt')
 
 class StudioApiHandler(http.server.BaseHTTPRequestHandler):
 
@@ -31,6 +33,16 @@ class StudioApiHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({'status': 'ok', 'message': 'Expo Backend Server is Running'}).encode('utf-8'))
             return
         
+        # Endpoint to inspect remote logs from smartphone
+        if parsed.path == '/api/logs':
+            self._set_headers(200, 'text/plain; charset=utf-8')
+            if os.path.exists(LOG_FILE):
+                with open(LOG_FILE, 'r', encoding='utf-8', errors='ignore') as f:
+                    self.wfile.write(f.read().encode('utf-8'))
+            else:
+                self.wfile.write(b"No remote logs recorded yet.\n")
+            return
+
         # Static files serving for output audio/score
         if parsed.path.startswith('/outputs/'):
             filename = parsed.path.replace('/outputs/', '')
@@ -57,7 +69,9 @@ class StudioApiHandler(http.server.BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         content_type = self.headers.get('Content-Type', '')
         
-        if parsed.path == '/api/video-to-mp3':
+        if parsed.path == '/api/logs':
+            self.handle_receive_log()
+        elif parsed.path == '/api/video-to-mp3':
             self.handle_video_to_mp3(content_type)
         elif parsed.path == '/api/separate-audio':
             self.handle_separate_audio(content_type)
@@ -68,6 +82,28 @@ class StudioApiHandler(http.server.BaseHTTPRequestHandler):
         else:
             self._set_headers(404)
             self.wfile.write(json.dumps({'error': 'Endpoint not found'}).encode('utf-8'))
+
+    def handle_receive_log(self):
+        try:
+            content_length = int(self.headers.get('Content-Length', 0))
+            body = self.rfile.read(content_length).decode('utf-8')
+            log_data = json.loads(body)
+            
+            log_line = f"[{log_data.get('timestamp')}] [{log_data.get('level', 'INFO').upper()}] {log_data.get('message')}\n"
+            if log_data.get('details'):
+                log_line += f"  Details: {json.dumps(log_data.get('details'), ensure_ascii=False)}\n"
+            if log_data.get('stack'):
+                log_line += f"  Stack: {log_data.get('stack')}\n"
+            log_line += "-" * 60 + "\n"
+
+            with open(LOG_FILE, 'a', encoding='utf-8') as f:
+                f.write(log_line)
+
+            self._set_headers(200)
+            self.wfile.write(json.dumps({'status': 'logged'}).encode('utf-8'))
+        except Exception as e:
+            self._set_headers(500)
+            self.wfile.write(json.dumps({'error': str(e)}).encode('utf-8'))
 
     def save_uploaded_file(self, content_type):
         content_length = int(self.headers.get('Content-Length', 0))
@@ -150,6 +186,7 @@ class StudioApiHandler(http.server.BaseHTTPRequestHandler):
             self._set_headers(500)
             self.wfile.write(json.dumps({'error': str(e)}).encode('utf-8'))
         finally:
+            gc.collect()
             if tmp_dir and os.path.exists(tmp_dir):
                 shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -181,6 +218,7 @@ class StudioApiHandler(http.server.BaseHTTPRequestHandler):
             self._set_headers(500)
             self.wfile.write(json.dumps({'error': str(e)}).encode('utf-8'))
         finally:
+            gc.collect()
             if tmp_dir and os.path.exists(tmp_dir):
                 shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -224,6 +262,7 @@ class StudioApiHandler(http.server.BaseHTTPRequestHandler):
             self._set_headers(500)
             self.wfile.write(json.dumps({'error': str(e)}).encode('utf-8'))
         finally:
+            gc.collect()
             if tmp_dir and os.path.exists(tmp_dir):
                 shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -255,6 +294,7 @@ class StudioApiHandler(http.server.BaseHTTPRequestHandler):
             self._set_headers(500)
             self.wfile.write(json.dumps({'error': str(e)}).encode('utf-8'))
         finally:
+            gc.collect()
             if tmp_dir and os.path.exists(tmp_dir):
                 shutil.rmtree(tmp_dir, ignore_errors=True)
 
