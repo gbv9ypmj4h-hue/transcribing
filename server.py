@@ -13,6 +13,9 @@ PORT = int(os.environ.get('PORT', 5000))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_FILE = os.path.join(BASE_DIR, 'expo_app_remote_logs.txt')
 
+class ReusableTCPServer(socketserver.TCPServer):
+    allow_reuse_address = True
+
 class StudioApiHandler(http.server.BaseHTTPRequestHandler):
 
     def _set_headers(self, status=200, content_type='application/json'):
@@ -33,7 +36,6 @@ class StudioApiHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({'status': 'ok', 'message': 'Expo Backend Server is Running'}).encode('utf-8'))
             return
         
-        # Endpoint to inspect remote logs from smartphone
         if parsed.path == '/api/logs':
             self._set_headers(200, 'text/plain; charset=utf-8')
             if os.path.exists(LOG_FILE):
@@ -43,18 +45,28 @@ class StudioApiHandler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(b"No remote logs recorded yet.\n")
             return
 
-        # Static files serving for output audio/score
+        # Static files serving for output audio/score (subdirectories search supported)
         if parsed.path.startswith('/outputs/'):
             filename = parsed.path.replace('/outputs/', '')
-            file_path = os.path.join(BASE_DIR, 'audio_output', filename)
-            if not os.path.exists(file_path):
-                file_path = os.path.join(BASE_DIR, filename)
             
-            if os.path.exists(file_path) and os.path.isfile(file_path):
-                ext = os.path.splitext(file_path)[1].lower()
+            # Search recursively in BASE_DIR and audio_output
+            found_path = None
+            search_dirs = [os.path.join(BASE_DIR, 'audio_output'), BASE_DIR]
+            for s_dir in search_dirs:
+                if not os.path.exists(s_dir):
+                    continue
+                for root, _, files in os.walk(s_dir):
+                    if filename in files:
+                        found_path = os.path.join(root, filename)
+                        break
+                if found_path:
+                    break
+            
+            if found_path and os.path.isfile(found_path):
+                ext = os.path.splitext(found_path)[1].lower()
                 mime = 'audio/mpeg' if ext == '.mp3' else ('audio/midi' if ext in ['.mid', '.midi'] else 'application/octet-stream')
                 self._set_headers(200, mime)
-                with open(file_path, 'rb') as f:
+                with open(found_path, 'rb') as f:
                     self.wfile.write(f.read())
                 return
             else:
@@ -201,12 +213,16 @@ class StudioApiHandler(http.server.BaseHTTPRequestHandler):
             script_path = os.path.join(BASE_DIR, 'audio_to_midi_ai.py')
             res = subprocess.run([sys.executable, script_path, file_path, 'separate'], capture_output=True, text=True)
             
-            out_dir = os.path.join(BASE_DIR, 'audio_output')
+            # Scan recursively for all generated MP3 files
             files = []
-            if os.path.exists(out_dir):
-                for f in os.listdir(out_dir):
-                    if f.endswith('.mp3') or f.endswith('.wav'):
-                        files.append({'filename': f, 'url': f'/outputs/{f}'})
+            search_dirs = [os.path.join(BASE_DIR, 'audio_output'), BASE_DIR]
+            for s_dir in search_dirs:
+                if not os.path.exists(s_dir):
+                    continue
+                for root, _, f_names in os.walk(s_dir):
+                    for f in f_names:
+                        if f.endswith('.mp3'):
+                            files.append({'filename': f, 'url': f'/outputs/{f}'})
 
             self._set_headers(200)
             self.wfile.write(json.dumps({
@@ -299,7 +315,7 @@ class StudioApiHandler(http.server.BaseHTTPRequestHandler):
                 shutil.rmtree(tmp_dir, ignore_errors=True)
 
 def run_server():
-    server = socketserver.TCPServer(('0.0.0.0', PORT), StudioApiHandler)
+    server = ReusableTCPServer(('0.0.0.0', PORT), StudioApiHandler)
     print(f"==================================================")
     print(f"Expo Studio Backend API Server running on port {PORT}")
     print(f"Local Health Check: http://localhost:{PORT}/api/health")
